@@ -11,6 +11,7 @@ import tempfile
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Optional
 from uuid import UUID
 
 UTC = timezone.utc
@@ -46,10 +47,16 @@ def load_rates(path):
 def select(root, ids, scope):
     """Read headers to find descendants. Multiple overlapping roots count once."""
     try:
-        roots = list(dict.fromkeys(str(UUID(i)) for i in ids))
+        roots = [str(UUID(i)) for i in ids]
     except ValueError:
         raise ValueError("Supply a full Codex thread UUID.") from None
-    paths = sorted(root.glob("????/??/??/*-*.jsonl"))
+    return select_paths(root.glob("????/??/??/*-*.jsonl"), roots, scope)
+
+
+def select_paths(paths, roots, scope):
+    """Resolve a tree from an explicit set of candidate paths and normalized root IDs."""
+    paths = sorted(paths)
+    roots = list(dict.fromkeys(roots))
     first = min((p.parent for p in paths if p.stem[-36:] in roots), default=None)
     found = {}
     children = {}
@@ -112,6 +119,7 @@ class Session:
     weekly: list = field(default_factory=list)
     duplicates: int = 0
     observed_counters: bool = False
+    last_counter_stamp: Optional[str] = None  # Original timestamp, including a pre-window baseline.
 
 
 def counters(obj):
@@ -134,6 +142,8 @@ def read_session(path, since=None, until=None):
             record = json.loads(line)
             payload = record["payload"]
             if record["type"] == "turn_context":
+                if until and record.get("timestamp") and timestamp(record["timestamp"]) >= until:
+                    continue
                 model, effort = payload.get("model"), payload.get("effort")
                 continue
             if record["type"] != "event_msg" or payload.get("type") != "token_count":
@@ -160,6 +170,7 @@ def read_session(path, since=None, until=None):
                     or any(x > y for x, y in zip(change, total)) or (last and change != last)):
                 raise ValueError(f"Missing or discontinuous counters at {t.isoformat()}.")
             previous = total
+            result.last_counter_stamp = record["timestamp"]
             if include:
                 inputs, cached, output = change
                 result.calls.append((t, model, effort, inputs - cached, cached, output))
@@ -241,7 +252,10 @@ def options(description, calibration=False):
 
 def sessions(args):
     if args.demo:
-        import demo
+        if __package__:
+            from . import demo
+        else:
+            import demo
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             demo.populate(root)
@@ -255,6 +269,14 @@ def sessions(args):
     return {tid: read_session(p, args.since, args.until) for tid, p in paths.items()}
 
 
+def observation(sample):
+    if sample is None:
+        return None
+    t, left, reset = sample
+    return dict(remaining_pct=left, observed_utc=t.isoformat(),
+                reset_utc=datetime.fromtimestamp(reset, UTC).isoformat())
+
+
 def report(data, rates, show_ids=False):
     rows = {}
     samples = []
@@ -264,11 +286,7 @@ def report(data, rates, show_ids=False):
                            observed_counters=session.observed_counters)
         samples.extend(session.weekly)
     totals = summarize((call for s in data.values() for call in s.calls), rates)
-    last = None
-    if samples:
-        t, left, reset = max(samples, key=lambda sample: sample[0])
-        last = dict(remaining_pct=left, observed_utc=t.isoformat(),
-                    reset_utc=datetime.fromtimestamp(reset, UTC).isoformat())
+    last = observation(max(samples, key=lambda sample: sample[0], default=None))
     return dict(threads=rows, totals=totals, account_weekly_observation=last,
                 incomplete=any(not s.observed_counters for s in data.values()))
 

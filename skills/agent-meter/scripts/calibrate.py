@@ -5,7 +5,10 @@ import json
 import sys
 from datetime import datetime
 
-import meter
+if __package__:
+    from . import meter
+else:
+    import meter
 
 
 def windows(data):
@@ -48,19 +51,25 @@ def report(samples, data, rates):
                 units_per_point=units / drop if enough and units is not None else None)
 
 
+def split_samples(samples):
+    """Split an ordered window at the first reading past half the drop, sharing the boundary."""
+    start, end = samples[0][1], samples[-1][1]
+    if start - end < 12:
+        return None
+    middle = (start + end) / 2
+    cut = next(i for i, (_, value) in enumerate(samples) if value <= middle)
+    return samples[:cut + 1], samples[cut:]
+
+
 def calibrate(data, rates):
     results = []
     for reset, samples in windows(data).items():
         samples = sorted(dict.fromkeys(samples), key=lambda pair: pair[0])
         row = report(samples, data, rates)
         row["reset_utc"] = datetime.fromtimestamp(reset, meter.UTC).isoformat()
-        if row["account_drop_pp"] >= 12:
-            middle = (row["start_remaining_pct"] + row["end_remaining_pct"]) / 2
-            cut = next(i for i, (_, value) in enumerate(samples) if value <= middle)
-            if samples[0][0] < samples[cut][0] < samples[-1][0]:
-                row["split_check"] = [
-                    report(samples[:cut + 1], data, rates), report(samples[cut:], data, rates)
-                ]
+        parts = split_samples(samples)
+        if parts and samples[0][0] < parts[0][-1][0] < samples[-1][0]:
+            row["split_check"] = [report(part, data, rates) for part in parts]
         results.append(row)
     if not results:
         raise ValueError("No weekly account readings found in the selected interval.")

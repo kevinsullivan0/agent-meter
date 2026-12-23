@@ -60,6 +60,39 @@ class MeterTests(unittest.TestCase):
         data = json.loads(self.command("meter.py", *args).stdout)
         self.assertEqual(set(data["threads"]), {demo.ROOT, demo.CHILD})
 
+    def test_filtered_candidates(self):
+        paths = list(self.root.rglob("*.jsonl"))
+        restricted = [p for p in paths if demo.FORK not in p.name]
+        selected = meter.select_paths(iter(restricted), iter([demo.ROOT, demo.ROOT]), "forks")
+        self.assertEqual(list(selected), [demo.ROOT, demo.CHILD])
+        with self.assertRaises(ValueError):
+            meter.select_paths(restricted, [demo.FORK], "self")
+
+    def test_baseline_and_late_context(self):
+        a = demo.call(0, (9, 4, 1), (9, 4, 1))
+        b = demo.call(1, (12, 6, 3), (3, 2, 2))
+        future = dict(type="turn_context", timestamp="2030-01-01T12:03:00Z",
+                      payload=dict(model="different"))
+        path = demo.write_log(self.root, demo.ROOT, [a, future, b])
+        cutoff = meter.timestamp("2030-01-01T12:02:00Z")
+        data = meter.read_session(path, until=cutoff)
+        self.assertEqual([c[1] for c in data.calls], ["example", "example"])
+        data = meter.read_session(path, since=cutoff)
+        self.assertEqual(data.calls, [])
+        self.assertEqual(data.last_counter_stamp, b["timestamp"])
+
+    def test_package_ignores_unrelated_top_level_meter(self):
+        (self.root / "meter.py").write_text("raise AssertionError('unrelated module')\n")
+        env = dict(os.environ, PYTHONPATH=str(SCRIPTS.parent), CODEX_HOME=str(self.root))
+        code = ("from scripts import meter, calibrate; "
+                "assert calibrate.meter is meter; "
+                "args = meter.options('Example'); "
+                "print(calibrate.calibrate(meter.sessions(args), {})['windows'][0]['account_drop_pp'])")
+        result = subprocess.run([sys.executable, "-B", "-c", code, "--demo"],
+                                text=True, env=env, cwd=self.root, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "13")
+
     def test_open_interval_preserves_baseline(self):
         run = self.command("meter.py", "--demo", "--json", "--since", "2030-01-01T07:00:00-05:00",
                            "--until", "2030-01-01T12:20:00Z")
