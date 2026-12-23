@@ -1,0 +1,4 @@
+interface:
+  display_name: "Agent Meter"
+  short_description: "Measure agent usage and compare allowance changes"
+  default_prompt: "Use $agent-meter to summarize local token use for this thread and its spawned agents, including the latest logged weekly percentage left."

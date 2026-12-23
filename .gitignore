@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+.ruff_cache/
+.pytest_cache/
+.venv/
+.DS_Store
+.env*
+*.log
+*.jsonl
+*.json
+sessions/
+reports/
